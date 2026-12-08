@@ -49,15 +49,29 @@ class Reply(StrEnum):
 _YES = {
     "YES", "Y", "YEP", "YEAH", "OK", "OKAY", "SURE", "CONFIRM", "GO", "GO AHEAD",
     "CALL", "YES CALL", "YES PLEASE", "DO IT",
+    # Spanish and Hindi (romanised and Devanagari)
+    "SI", "SÍ", "CLARO", "LLAMA", "SI LLAMA", "SÍ LLAMA", "SI POR FAVOR", "SÍ POR FAVOR",
+    "HAAN", "HAN", "HA", "JI", "JI HAAN", "HAAN JI", "THEEK HAI", "हाँ", "हां", "जी", "जी हाँ",
 }  # fmt: skip
-_NO = {"NO", "N", "NOPE", "DONT", "DO NOT", "NO THANKS", "CANCEL", "STOP"}
+_NO = {
+    "NO", "N", "NOPE", "DONT", "DO NOT", "NO THANKS", "CANCEL", "STOP",
+    "NO GRACIAS", "CANCELA", "NAHI", "NAHIN", "NAHEEN", "MAT KARO", "नहीं", "ना",
+}  # fmt: skip
+
+
+def _normalise(text: str) -> str:
+    return " ".join(re.sub(r"[^\w\s]", "", text).upper().split())
+
+
+_YES_FORMS = {_normalise(word) for word in _YES}
+_NO_FORMS = {_normalise(word) for word in _NO}
 
 
 def parse_reply(text: str) -> Reply | None:
-    normalised = " ".join(re.sub(r"[^\w\s]", "", text).upper().split())
-    if normalised in _YES:
+    normalised = _normalise(text)
+    if normalised in _YES_FORMS:
         return Reply.YES
-    if normalised in _NO:
+    if normalised in _NO_FORMS:
         return Reply.NO
     return None
 

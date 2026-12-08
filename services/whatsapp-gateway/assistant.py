@@ -24,6 +24,7 @@ from typing import Any
 
 import messages
 from assistant_tools import ASSISTANT_TOOLS, AssistantTool, Confirmer, ToolContext, dispatch
+from language import reply_instruction
 from maps import Maps, build_maps
 from session import Session, session_for
 from tools import ToolError
@@ -53,6 +54,7 @@ the user names walking, transit or bicycling. Give distance and ETA first, then 
 - List at most 5 places, numbered, each with its name, rating and one short detail.
 - Never show internal identifiers. Refer to places by number or name.
 - Keep replies short; this is WhatsApp.
+- If the user asks you to speak another language, call set_language (English, Spanish or Hindi).
 
 CALLING A STORE
 - Offer to call a store you found. You never choose or type a phone number: \
@@ -87,7 +89,8 @@ def _context_prompt(session: Session) -> str:
         lines.append(f"- Customer name (from WhatsApp): {session.user_name}")
     if session.current_place is not None:
         lines.append(f"- Place last looked up: {session.current_place.name}")
-    return f"{ASSISTANT_PROMPT}\nCONTEXT\n" + "\n".join(lines) + "\n"
+    prompt = f"{ASSISTANT_PROMPT}\nCONTEXT\n" + "\n".join(lines) + "\n"
+    return prompt + reply_instruction(session.language or "en")
 
 
 CONFIRMATION_SENT_NOTE = "(Sent the call confirmation summary; waiting for YES.)"

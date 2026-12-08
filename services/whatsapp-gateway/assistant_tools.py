@@ -430,6 +430,35 @@ async def get_directions(
     return result
 
 
+# ---------------------------------------------------------------------------
+# set_language
+# ---------------------------------------------------------------------------
+
+SET_LANGUAGE_PARAMETERS: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "language": {
+            "type": "string",
+            "description": "en = English, es = Spanish, hi = Hindi.",
+            "enum": ["en", "es", "hi"],
+        },
+    },
+    "required": ["language"],
+    "additionalProperties": False,
+}
+
+
+async def set_language(ctx: ToolContext, language: str) -> dict[str, Any]:
+    """Save the user's reply language; replies and reminders use it from now on."""
+    from language import LANGUAGE_NAMES
+
+    if language not in LANGUAGE_NAMES:
+        raise ToolError("language must be one of en, es, hi")
+    ctx.session.language = language
+    name = LANGUAGE_NAMES[language]
+    return {"status": "saved", "language": language, "message": f"Reply in {name} from now on."}
+
+
 ASSISTANT_TOOLS: tuple[AssistantTool, ...] = (
     AssistantTool(
         name="set_user_location",
@@ -477,6 +506,15 @@ ASSISTANT_TOOLS: tuple[AssistantTool, ...] = (
         ),
         parameters=GET_DIRECTIONS_PARAMETERS,
         handler=get_directions,
+    ),
+    AssistantTool(
+        name="set_language",
+        description=(
+            "Set the user's reply language. Use it whenever the user asks you to speak "
+            "English, Spanish or Hindi ('habla español', 'Hindi mein baat karo')."
+        ),
+        parameters=SET_LANGUAGE_PARAMETERS,
+        handler=set_language,
     ),
 )
 

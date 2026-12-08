@@ -43,6 +43,7 @@ from assistant import Assistant, build_assistant
 from confirmation import ConfirmationGate, Dialer
 from dispatcher import CallDispatcher, signing_key_from_env
 from fastapi import APIRouter, FastAPI, Header, HTTPException, Request
+from language import LANGUAGE_SWITCHED, LocalizingSender, chosen_language, detect_switch
 from notifier import StatusNotifier
 from phone import PhoneNumberError, find_numbers, region_of, whatsapp_to_e164
 from pydantic import BaseModel, Field
@@ -224,7 +225,7 @@ async def _ask_to_clarify(sender: WhatsAppSender, to: str, text: str = messages.
 
 def voice_note_language(sender: str) -> str | None:
     """The language to transcribe a sender's voice notes in; None lets the STT detect it."""
-    return None
+    return chosen_language(sender)
 
 
 async def _transcribe(request: Request, message: InboundMessage) -> str | None:
@@ -278,6 +279,15 @@ async def receive_message(
             message.text = text
             transcribed += 1
         if message.error is None and message.sender and message.text:
+            switch = detect_switch(message.text)
+            if switch is not None:
+                session_for(message.sender).language = switch.language
+                if switch.switch_only:
+                    await _ask_to_clarify(
+                        sender, message.sender, LANGUAGE_SWITCHED[switch.language]
+                    )
+                    replies += 1
+                    continue
             if await gate.handle_reply(message.sender, message.text):
                 replies += 1
                 continue
@@ -396,7 +406,7 @@ def create_app(
     call_retry_delay_s: float | None = None,
     transcriber: SpeechTranscriber | None = None,
 ) -> FastAPI:
-    sender = whatsapp or build_whatsapp()
+    sender = LocalizingSender(whatsapp or build_whatsapp())
     if dialer is None:
         dialer = CallDispatcher(build_telephony(), signing_key_from_env())
     telephony = getattr(dialer, "telephony", None) or build_telephony()
