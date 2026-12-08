@@ -7,7 +7,10 @@ store is in-memory here; the real service writes through to the API service.
 - Valid signature + text message: a Task is created with the raw text and the
   sender.
 - Invalid or missing signature: 403, and nothing is written.
-- A message we can't act on (non-text, empty, missing fields): the error is
+- Voice note (``audio``): the audio is downloaded and transcribed, and the
+  transcript takes the same path as a typed message. Audio we can't read is
+  answered with a request to resend it or type it.
+- A message we can't act on (other types, empty, missing fields): the error is
   logged and the sender is asked to clarify. Delivery/read receipts carry no
   message and are acknowledged without a reply.
 - ``POST /calls/report``: the voice agent's end-of-call report (outcome summary
@@ -52,6 +55,7 @@ from telephony import (
     TelephonyError,
     build_telephony,
 )
+from voice_notes import SpeechTranscriber, build_transcriber, transcribe_voice_note
 from whatsapp import WhatsAppSender, build_whatsapp
 
 __all__ = ["TASK_STORE", "Task", "create_task", "create_app", "parse_message", "parse_messages"]
@@ -101,6 +105,9 @@ class InboundMessage:
     error: str | None = None
     # The sender's WhatsApp profile name, from the envelope's ``contacts``.
     profile_name: str | None = None
+    # Set for a voice note: the media id to download, and its declared MIME type.
+    audio_id: str | None = None
+    audio_mime: str | None = None
 
 
 def _profile_names(value: dict[str, Any]) -> dict[str, str]:
@@ -124,6 +131,19 @@ def _inbound(message: Any) -> InboundMessage:
     if sender is None:
         return InboundMessage(None, None, message_id, "message has no sender")
     kind = message.get("type", "text")
+    if kind == "audio":
+        audio = message.get("audio")
+        media_id = audio.get("id") if isinstance(audio, dict) else None
+        if not isinstance(media_id, str) or not media_id:
+            return InboundMessage(sender, None, message_id, "audio message has no media id")
+        mime = audio.get("mime_type")
+        return InboundMessage(
+            sender,
+            None,
+            message_id,
+            audio_id=media_id,
+            audio_mime=mime if isinstance(mime, str) else None,
+        )
     if kind != "text":
         return InboundMessage(sender, None, message_id, f"unsupported message type {kind!r}")
     text_obj = message.get("text")
@@ -193,13 +213,29 @@ async def _assist(assistant: Assistant, sender: WhatsAppSender, message: Inbound
         logger.exception("could not send assistant reply")
 
 
-async def _ask_to_clarify(sender: WhatsAppSender, to: str) -> bool:
+async def _ask_to_clarify(sender: WhatsAppSender, to: str, text: str = messages.CLARIFY) -> bool:
     try:
-        await sender.send_text(to, messages.CLARIFY)
+        await sender.send_text(to, text)
     except Exception:
         logger.exception("could not send clarification prompt")
         return False
     return True
+
+
+def voice_note_language(sender: str) -> str | None:
+    """The language to transcribe a sender's voice notes in; None lets the STT detect it."""
+    return None
+
+
+async def _transcribe(request: Request, message: InboundMessage) -> str | None:
+    transcriber: SpeechTranscriber = request.app.state.transcriber
+    downloader = request.app.state.whatsapp
+    if not hasattr(downloader, "download_media"):
+        logger.error("WhatsApp client cannot download media")
+        return None
+    return await transcribe_voice_note(
+        downloader, transcriber, message.audio_id or "", voice_note_language(message.sender or "")
+    )
 
 
 @router.post("/webhook/whatsapp")
@@ -222,7 +258,7 @@ async def receive_message(
 
     if not inbound:
         # Delivery/read receipts and other notifications: acknowledge, don't retry.
-        return {"status": "ignored", "tasks": [], "clarified": 0}
+        return {"status": "ignored", "tasks": [], "clarified": 0, "transcribed": 0}
 
     sender: WhatsAppSender = request.app.state.whatsapp
     gate: ConfirmationGate = request.app.state.gate
@@ -231,7 +267,16 @@ async def receive_message(
     replies = 0
     assisted = 0
     clarified = 0
+    transcribed = 0
     for message in inbound:
+        if message.error is None and message.sender and message.audio_id:
+            text = await _transcribe(request, message)
+            if text is None:
+                if await _ask_to_clarify(sender, message.sender, messages.VOICE_NOTE_UNREADABLE):
+                    clarified += 1
+                continue
+            message.text = text
+            transcribed += 1
         if message.error is None and message.sender and message.text:
             if await gate.handle_reply(message.sender, message.text):
                 replies += 1
@@ -256,7 +301,7 @@ async def receive_message(
         status = "assistant_replied"
     else:
         status = "clarification_requested"
-    return {"status": status, "tasks": tasks, "clarified": clarified}
+    return {"status": status, "tasks": tasks, "clarified": clarified, "transcribed": transcribed}
 
 
 def _public_url(request: Request) -> str:
@@ -349,6 +394,7 @@ def create_app(
     expected_call_window_s: float | None = None,
     assistant: Assistant | None = None,
     call_retry_delay_s: float | None = None,
+    transcriber: SpeechTranscriber | None = None,
 ) -> FastAPI:
     sender = whatsapp or build_whatsapp()
     if dialer is None:
@@ -381,6 +427,7 @@ def create_app(
     application.state.notifier = notifier
     application.state.telephony = telephony
     application.state.assistant = assistant
+    application.state.transcriber = transcriber or build_transcriber()
     application.state.signing_key = getattr(dialer, "signing_key", None) or signing_key_from_env()
     application.include_router(router)
     return application
