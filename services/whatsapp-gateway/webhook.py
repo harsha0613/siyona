@@ -33,20 +33,29 @@ import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Any
 from urllib.parse import parse_qsl
 
 import call_context
 import messages
+import reminders as reminder_commands
 import signing
 from assistant import Assistant, build_assistant
 from confirmation import ConfirmationGate, Dialer
 from dispatcher import CallDispatcher, signing_key_from_env
 from fastapi import APIRouter, FastAPI, Header, HTTPException, Request
-from language import LANGUAGE_SWITCHED, LocalizingSender, chosen_language, detect_switch
+from language import (
+    LANGUAGE_SWITCHED,
+    LocalizingSender,
+    chosen_language,
+    detect_switch,
+    language_of,
+)
 from notifier import StatusNotifier
 from phone import PhoneNumberError, find_numbers, region_of, whatsapp_to_e164
 from pydantic import BaseModel, Field
+from reminders import ReminderScheduler, ReminderStore
 from session import session_for
 from tasks import TASK_STORE, Task, create_task, find_by_call_id
 from telephony import (
@@ -223,6 +232,34 @@ async def _ask_to_clarify(sender: WhatsAppSender, to: str, text: str = messages.
     return True
 
 
+async def _handle_reminder_command(request: Request, user: str, text: str) -> bool:
+    """Typed reminder commands ("remind me in 10 minutes to ...", "my reminders", "cancel
+    reminder 2"). Returns True when the message was one."""
+    command = reminder_commands.parse_command(text)
+    if command is None:
+        return False
+    store: ReminderStore = request.app.state.reminders
+    sender: WhatsAppSender = request.app.state.whatsapp
+    if command.kind == "list":
+        reply = reminder_commands.reminders_list_text(store.pending_for(user))
+    elif command.kind == "cancel":
+        cancelled = store.cancel(user, command.number)
+        reply = (
+            f"🗑️ Cancelled reminder {command.number}: {cancelled.message}"
+            if cancelled
+            else f"I couldn't find reminder {command.number}. Send “my reminders” to see them."
+        )
+    else:
+        remind_at = reminder_commands.utcnow() + timedelta(minutes=command.minutes)
+        try:
+            store.add(user, command.message, remind_at, language_of(user))
+            reply = reminder_commands.reminder_set_text(command.message, command.minutes)
+        except reminder_commands.ReminderError as exc:
+            reply = f"I couldn't set that reminder: {exc}."
+    await _ask_to_clarify(sender, user, reply)
+    return True
+
+
 def voice_note_language(sender: str) -> str | None:
     """The language to transcribe a sender's voice notes in; None lets the STT detect it."""
     return chosen_language(sender)
@@ -289,6 +326,9 @@ async def receive_message(
                     replies += 1
                     continue
             if await gate.handle_reply(message.sender, message.text):
+                replies += 1
+                continue
+            if await _handle_reminder_command(request, message.sender, message.text):
                 replies += 1
                 continue
             if _for_assistant(assistant, message.sender, message.text):
@@ -405,6 +445,8 @@ def create_app(
     assistant: Assistant | None = None,
     call_retry_delay_s: float | None = None,
     transcriber: SpeechTranscriber | None = None,
+    reminders: ReminderStore | None = None,
+    reminder_poll_s: float | None = None,
 ) -> FastAPI:
     sender = LocalizingSender(whatsapp or build_whatsapp())
     if dialer is None:
@@ -416,19 +458,24 @@ def create_app(
     gate = ConfirmationGate(sender, dialer, confirmation_timeout_s, watcher=notifier)
     if assistant is None:
         assistant = build_assistant()
+    reminder_store = reminders or ReminderStore()
+    scheduler = ReminderScheduler(reminder_store, sender, reminder_poll_s)
     if assistant is not None:
         assistant.gate = gate
+        assistant.reminders = reminder_store
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         stop = asyncio.Event()
         sweeper = asyncio.create_task(gate.run_expiry_loop(stop))
+        reminder_loop = asyncio.create_task(scheduler.run_forever(stop))
         try:
             yield
         finally:
             stop.set()
-            with contextlib.suppress(asyncio.CancelledError):
-                await sweeper
+            for loop_task in (sweeper, reminder_loop):
+                with contextlib.suppress(asyncio.CancelledError):
+                    await loop_task
             await notifier.aclose()
 
     application = FastAPI(title="Siyona WhatsApp Gateway", version="0.1.0", lifespan=lifespan)
@@ -438,6 +485,8 @@ def create_app(
     application.state.telephony = telephony
     application.state.assistant = assistant
     application.state.transcriber = transcriber or build_transcriber()
+    application.state.reminders = reminder_store
+    application.state.reminder_scheduler = scheduler
     application.state.signing_key = getattr(dialer, "signing_key", None) or signing_key_from_env()
     application.include_router(router)
     return application

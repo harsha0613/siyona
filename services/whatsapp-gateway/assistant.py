@@ -54,7 +54,10 @@ the user names walking, transit or bicycling. Give distance and ETA first, then 
 - List at most 5 places, numbered, each with its name, rating and one short detail.
 - Never show internal identifiers. Refer to places by number or name.
 - Keep replies short; this is WhatsApp.
-- If the user asks you to speak another language, call set_language (English, Spanish or Hindi).
+- For 'remind me', call set_reminder with the delay in minutes. 'My reminders': \
+list_reminders. To cancel one: cancel_reminder with its number.
+- If the user asks you to speak another language, call set_language (English, Spanish \
+or Hindi).
 
 CALLING A STORE
 - Offer to call a store you found. You never choose or type a phone number: \
@@ -113,6 +116,8 @@ class Assistant:
         self.maps = maps
         # Set by the gateway once its confirmation gate exists.
         self.gate = gate
+        # Set by the gateway: where reminders are stored.
+        self.reminders: Any = None
         self._schemas = [tool.as_openai_schema() for tool in tools]
         self._max_rounds = max_rounds
 
@@ -135,7 +140,7 @@ class Assistant:
         session = session_for(user_phone)
         if user_name:
             session.user_name = user_name
-        ctx = ToolContext(session, self.maps, self.gate)
+        ctx = ToolContext(session, self.maps, self.gate, reminders=self.reminders)
         conversation: list[dict[str, Any]] = [
             {"role": "system", "content": _context_prompt(session)},
             *session.history,
