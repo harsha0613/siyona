@@ -32,6 +32,20 @@ class WhatsAppSender(Protocol):
     async def send_text(self, to: str, body: str) -> None: ...
 
 
+@dataclass(frozen=True)
+class Media:
+    """A downloaded attachment (a voice note, for now)."""
+
+    content: bytes
+    mime_type: str
+
+
+class MediaDownloader(Protocol):
+    async def download_media(self, media_id: str) -> Media:
+        """Fetch an inbound attachment by its media id. Raises WhatsAppError on failure."""
+        ...
+
+
 def _wa_to(phone: str) -> str:
     return phone.lstrip("+")
 
@@ -74,6 +88,25 @@ class CloudApiClient:
         if response.status_code >= 400:
             raise WhatsAppError(f"WhatsApp API {response.status_code}: {response.text[:300]}")
 
+    async def download_media(self, media_id: str) -> Media:
+        """Two hops: the media id resolves to a short-lived URL, which needs the same token."""
+        headers = {"Authorization": f"Bearer {self._config.access_token}"}
+        try:
+            meta = await self._http.get(f"{self._base}/{media_id}", headers=headers)
+            if meta.status_code >= 400:
+                raise WhatsAppError(f"media lookup returned {meta.status_code}")
+            info = meta.json()
+            url = info.get("url") if isinstance(info, dict) else None
+            if not isinstance(url, str) or not url.startswith("https://"):
+                raise WhatsAppError("media lookup returned no download URL")
+            response = await self._http.get(url, headers=headers)
+        except (httpx.HTTPError, ValueError) as exc:
+            raise WhatsAppError(f"media download failed: {exc}") from exc
+        if response.status_code >= 400:
+            raise WhatsAppError(f"media download returned {response.status_code}")
+        mime = info.get("mime_type") or response.headers.get("content-type") or "audio/ogg"
+        return Media(response.content, str(mime).split(";")[0].strip())
+
     async def send_text(self, to: str, body: str) -> None:
         await self._post_message(
             {
@@ -95,6 +128,14 @@ class MockWhatsApp:
     """Records every message instead of sending it. Used in local runs and tests."""
 
     outbox: list[OutboxMessage] = field(default_factory=list)
+    # media_id -> attachment, for inbound voice notes in tests.
+    media: dict[str, Media] = field(default_factory=dict)
+
+    async def download_media(self, media_id: str) -> Media:
+        try:
+            return self.media[media_id]
+        except KeyError:
+            raise WhatsAppError(f"unknown media id {media_id!r}") from None
 
     async def send_text(self, to: str, body: str) -> None:
         self.outbox.append(OutboxMessage(to, body))

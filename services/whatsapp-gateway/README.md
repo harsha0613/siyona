@@ -7,6 +7,10 @@ Inbound WhatsApp handling and per-user session state.
   stub with the raw text and sender. Bad or missing signature → `403`, nothing
   written. A message we can't act on → error logged and a clarification prompt
   sent to the sender. Status callbacks → `200 ignored`.
+- `voice_notes.py` — WhatsApp voice notes: the audio is downloaded
+  (`download_media`), transcribed by a `SpeechTranscriber` (`DeepgramTranscriber`
+  with `DEEPGRAM_API_KEY`, otherwise `MockTranscriber`), and the transcript takes
+  the same path as typed text. Unreadable audio → "please resend or type it".
 - `whatsapp.py` — outbound sender. `CloudApiClient` when
   `WHATSAPP_ACCESS_TOKEN` is set, otherwise `MockWhatsApp` (records, never sends).
 - `confirmation.py` — the confirmation gate. Every new task gets a who / what /
