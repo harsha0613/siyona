@@ -45,6 +45,8 @@ class ToolContext:
     gate: Confirmer | None = None
     # Set when a tool sent the user a confirmation summary during this turn.
     confirmation_opened: bool = False
+    # reminders.ReminderStore, when the gateway has one.
+    reminders: Any = None
 
 
 @dataclass(frozen=True)
@@ -459,6 +461,88 @@ async def set_language(ctx: ToolContext, language: str) -> dict[str, Any]:
     return {"status": "saved", "language": language, "message": f"Reply in {name} from now on."}
 
 
+# ---------------------------------------------------------------------------
+# set_reminder / list_reminders / cancel_reminder
+# ---------------------------------------------------------------------------
+
+SET_REMINDER_PARAMETERS: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "message": {"type": "string", "description": "What to remind the user about.",
+                    "maxLength": 300},
+        "remind_in_minutes": {"type": "integer", "minimum": 1, "maximum": 525600,
+                              "description": "Minutes from now, e.g. 30, 120 or 1440."},
+    },
+    "required": ["message", "remind_in_minutes"],
+    "additionalProperties": False,
+}  # fmt: skip
+
+LIST_REMINDERS_PARAMETERS: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "which": {"type": "string", "enum": ["pending"], "description": "Always 'pending'."}
+    },
+    "required": ["which"],
+    "additionalProperties": False,
+}
+
+CANCEL_REMINDER_PARAMETERS: dict[str, Any] = {
+    "type": "object",
+    "properties": {"number": {"type": "integer", "minimum": 1,
+                              "description": "The reminder's number from list_reminders."}},
+    "required": ["number"],
+    "additionalProperties": False,
+}  # fmt: skip
+
+
+def _reminder_store(ctx: ToolContext) -> Any:
+    if ctx.reminders is None:
+        raise ToolError("reminders are not available")
+    return ctx.reminders
+
+
+async def set_reminder(ctx: ToolContext, message: str, remind_in_minutes: int) -> dict[str, Any]:
+    import reminders
+
+    store = _reminder_store(ctx)
+    if not isinstance(remind_in_minutes, int) or not 1 <= remind_in_minutes <= 525600:
+        raise ToolError("remind_in_minutes must be between 1 and 525600")
+    when = reminders.utcnow() + reminders.timedelta(minutes=remind_in_minutes)
+    language = ctx.session.language or "en"
+    try:
+        store.add(ctx.session.user_phone, message, when, language)
+    except reminders.ReminderError as exc:
+        return {"status": "error", "message": str(exc)}
+    return {"status": "set", "in": reminders.describe_delay(remind_in_minutes), "message": message}
+
+
+async def list_reminders(ctx: ToolContext, which: str = "pending") -> dict[str, Any]:
+    import reminders
+
+    pending = _reminder_store(ctx).pending_for(ctx.session.user_phone)
+    now = reminders.utcnow()
+    return {
+        "status": "ok",
+        "reminders": [
+            {
+                "number": number,
+                "message": view.message,
+                "in": reminders.describe_delay(
+                    max(1, round((view.remind_at - now).total_seconds() / 60))
+                ),
+            }
+            for number, view in enumerate(pending, start=1)
+        ],
+    }
+
+
+async def cancel_reminder(ctx: ToolContext, number: int) -> dict[str, Any]:
+    cancelled = _reminder_store(ctx).cancel(ctx.session.user_phone, int(number))
+    if cancelled is None:
+        return {"status": "not_found", "message": f"No pending reminder number {number}."}
+    return {"status": "cancelled", "message": cancelled.message}
+
+
 ASSISTANT_TOOLS: tuple[AssistantTool, ...] = (
     AssistantTool(
         name="set_user_location",
@@ -515,6 +599,27 @@ ASSISTANT_TOOLS: tuple[AssistantTool, ...] = (
         ),
         parameters=SET_LANGUAGE_PARAMETERS,
         handler=set_language,
+    ),
+    AssistantTool(
+        name="set_reminder",
+        description=(
+            "Set a WhatsApp reminder. ALWAYS use it for 'remind me', 'alert me', "
+            "'notify me in X'. Convert the time into minutes from now."
+        ),
+        parameters=SET_REMINDER_PARAMETERS,
+        handler=set_reminder,
+    ),
+    AssistantTool(
+        name="list_reminders",
+        description="List the user's pending reminders, numbered, soonest first.",
+        parameters=LIST_REMINDERS_PARAMETERS,
+        handler=list_reminders,
+    ),
+    AssistantTool(
+        name="cancel_reminder",
+        description="Cancel a pending reminder by its number from list_reminders.",
+        parameters=CANCEL_REMINDER_PARAMETERS,
+        handler=cancel_reminder,
     ),
 )
 

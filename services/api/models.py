@@ -173,6 +173,37 @@ class Outcome(Base):
         return f"<Outcome {self.task_id} succeeded={self.succeeded}>"
 
 
+class ReminderStatus(StrEnum):
+    """Lifecycle of a reminder. ``sending`` is the claim that makes delivery exactly-once."""
+
+    PENDING = "pending"
+    SENDING = "sending"
+    SENT = "sent"
+    CANCELLED = "cancelled"
+
+
+class Reminder(Base):
+    """A WhatsApp reminder the scheduler sends once at ``remind_at``."""
+
+    __tablename__ = "reminders"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    user_phone: Mapped[str] = mapped_column(String(32), index=True)
+    user_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    message: Mapped[str] = mapped_column(Text)
+    language: Mapped[str] = mapped_column(String(8), default="en")
+    remind_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    status: Mapped[ReminderStatus] = mapped_column(
+        Enum(ReminderStatus, native_enum=False), default=ReminderStatus.PENDING, index=True
+    )
+    claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+    def __repr__(self) -> str:
+        return f"<Reminder {self.id} {self.status.value}>"
+
+
 def engine_for(url: str = "sqlite://", echo: bool = False) -> Engine:
     """Create an engine and the schema on it. Defaults to in-memory SQLite."""
     engine = create_engine(url, echo=echo, future=True)
