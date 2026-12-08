@@ -11,6 +11,10 @@ Inbound WhatsApp handling and per-user session state.
   (`download_media`), transcribed by a `SpeechTranscriber` (`DeepgramTranscriber`
   with `DEEPGRAM_API_KEY`, otherwise `MockTranscriber`), and the transcript takes
   the same path as typed text. Unreadable audio → "please resend or type it".
+- `language.py` — reply language (English / Spanish / Hindi) per session.
+  "habla español", "Hindi mein baat karo", "speak English" switch it; the
+  assistant's `set_language` tool covers other phrasings. `LocalizingSender`
+  translates the fixed messages; the assistant is told to reply in the language.
 - `whatsapp.py` — outbound sender. `CloudApiClient` when
   `WHATSAPP_ACCESS_TOKEN` is set, otherwise `MockWhatsApp` (records, never sends).
 - `confirmation.py` — the confirmation gate. Every new task gets a who / what /

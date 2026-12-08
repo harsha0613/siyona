@@ -26,6 +26,8 @@ class Session:
     # The place last looked up with place_details: what "them" and "there" refer to.
     current_place: PlaceDetails | None = None
     history: list[dict[str, Any]] = field(default_factory=list)
+    # Reply language picked by the user (en / es / hi); None until they pick one.
+    language: str | None = None
 
     def remember(self, user_text: str, reply: str) -> None:
         self.history.extend(
